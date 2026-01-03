@@ -1,0 +1,341 @@
+Program 1: aiprogram.c
+Source Code:	
+#include <stdio.h>
+#include <string.h>
+#include <ctype.h>
+#include <stdlib.h>
+
+#define MAX 1000
+// Function to decrypt with a given key
+void decrypt(char *text, int key, char *output) {
+for (int i = 0; text[i] != '\0'; i++) {
+char c = text[i];
+if (isalpha(c)) {
+char base = isupper(c) ? 'A' : 'a';
+output[i] = (c - base - key + 26) % 26 + base;
+} else {
+output[i] = c;
+}
+}
+output[strlen(text)] = '\0';
+}
+// Function to encrypt with a given key
+void encrypt(char *text, int key, char *output) {
+for (int i = 0; text[i] != '\0'; i++) {
+char c = text[i];
+if (isalpha(c)) {
+char base = isupper(c) ? 'A' : 'a';
+output[i] = (c - base + key) % 26 + base;
+} else {
+output[i] = c;
+}
+}
+output[strlen(text)] = '\0';
+}
+// Function to check if a word exists in dictionary
+int word_in_dict(char *word) {
+FILE *f = fopen("/usr/share/dict/words", "r");
+if (!f) return 0;
+char line[100];
+while (fgets(line, sizeof(line), f)) {
+line[strcspn(line, "\n")] = 0;
+if (strcasecmp(line, word) == 0) {
+fclose(f);
+return 1;
+}
+}
+fclose(f);
+return 0;
+}
+// Count dictionary words in a sentence
+int score_text(char *text) {
+int score = 0;
+char copy[MAX];
+strcpy(copy, text);
+char *word = strtok(copy, " ,.-!?");
+while (word) {
+if (word_in_dict(word)) score++;
+word = strtok(NULL, " ,.-!?");
+}
+return score;
+}
+// AI Mode: Tries all keys and picks best one
+void ai_decrypt(char *cipher) {
+char best[MAX], temp[MAX];
+int best_key = 0, best_score = 0;
+for (int k = 1; k < 26; k++) {
+decrypt(cipher, k, temp);
+int s = score_text(temp);
+if (s > best_score) {
+best_score = s;
+best_key = k;
+strcpy(best, temp);
+}
+}
+printf("\n[AI Analysis] 🔍 Best Key: %d\nDecrypted Text: %s\n", best_key, best);
+}
+
+int main() {
+char text[MAX], result[MAX];
+int choice, key;
+
+printf("Enter the text: ");
+fgets(text, MAX, stdin);
+text[strcspn(text, "\n")] = 0;
+
+printf("\n1. Encrypt\n2. Decrypt\nChoose: ");
+scanf("%d", &choice);
+
+printf("Enter key (1-25): ");
+scanf("%d", &key);
+if (choice == 1) {
+encrypt(text, key, result);
+printf("\n[Encryption Result] %s\n", result);
+} else if (choice == 2) {
+decrypt(text, key, result);
+printf("\n[Decryption Result] %s\n", result);
+} else {
+printf("Invalid choice!\n");
+return 0;
+}
+// 👇 Automatically call AI analysis after encryption/decryption
+printf("\n-----------------------------------------\n");
+printf("Activating AI Mode to analyze the result...\n");
+ai_decrypt(result);
+printf("-----------------------------------------\n");
+
+return 0;
+}
+Program 2: final_project.c
+Source Code:
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include <curl/curl.h>
+#include <cjson/cJSON.h>
+
+#define MAX 1000
+#define DICT_DEFAULT "/usr/share/dict/words"
+#define OPENAI_API_KEY getenv("OPENAI_API_KEY")
+
+/* ---------- helper: lowercase copy ---------- */
+void to_lower_copy(const char *src, char *dst) {
+for (size_t i = 0; src[i]; ++i) dst[i] = tolower((unsigned char)src[i]);
+dst[strlen(src)] = '\0';
+}
+
+/* ---------- decrypt (Caesar) ---------- */
+void decrypt_caesar(const char *text, int key, char *output) {
+for (size_t i = 0; text[i] != '\0'; ++i) {
+char c = text[i];
+if (isalpha((unsigned char)c)) {
+char base = isupper((unsigned char)c) ? 'A' : 'a';
+output[i] = (char)((c - base - key + 26) % 26 + base);
+} else {
+output[i] = c;
+}
+}
+output[strlen(text)] = '\0';
+}
+
+/* ---------- dictionary load ---------- */
+int cmpstr(const void *a, const void *b) {
+return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+char **load_dictionary(const char *path, size_t *out_count) {
+FILE *f = fopen(path, "r");
+if (!f) return NULL;
+
+size_t cap = 65536;
+size_t count = 0;
+char **arr = malloc(sizeof(char*) * cap);
+if (!arr) { fclose(f); return NULL; }
+
+char line[512];
+while (fgets(line, sizeof(line), f)) {
+// strip newline
+line[strcspn(line, "\r\n")] = '\0';
+if (line[0] == '\0') continue;
+
+// lowercase and allocate
+size_t n = strlen(line);
+char *word = malloc(n + 1);
+if (!word) break;
+for (size_t i = 0; i < n; ++i) word[i] = (char)tolower((unsigned char)line[i]);
+word[n] = '\0';
+
+if (count >= cap) {
+cap *= 2;
+char **tmp = realloc(arr, sizeof(char*) * cap);
+if (!tmp) { free(word); break; }
+arr = tmp;
+}
+arr[count++] = word;
+}
+fclose(f);
+
+// sort for binary search
+qsort(arr, count, sizeof(char*), cmpstr);
+*out_count = count;
+return arr;
+}
+
+/* ---------- binary-search wrapper ---------- */
+int dict_contains(char **dict, size_t count, const char *word) {
+if (!dict || count == 0 || !word) return 0;
+char *key = (char *)word;
+char **res = (char **)bsearch(&key, dict, count, sizeof(char*), cmpstr);
+return res != NULL;
+}
+
+/* ---------- curl write callback ---------- */
+struct string { char *ptr; size_t len; };
+static size_t writefunc(void *ptr, size_t size, size_t nmemb, struct string *s) {
+size_t new_len = s->len + size * nmemb;
+char *tmp = realloc(s->ptr, new_len + 1);
+if (!tmp) return 0;
+s->ptr = tmp;
+memcpy(s->ptr + s->len, ptr, size * nmemb);
+s->ptr[new_len] = '\0';
+s->len = new_len;
+return size * nmemb;
+}
+
+/* ---------- send one request to OpenAI (optional) ---------- */
+void chat_with_openai_once(const char *word, int key) {
+if (!OPENAI_API_KEY) {
+// no api key: skip
+return;
+}
+CURL *curl = curl_easy_init();
+if (!curl) return;
+
+struct string response = { malloc(1), 0 };
+
+// Build a very simple prompt asking for Yes/No and short definition
+char prompt[2048];
+snprintf(prompt, sizeof(prompt),
+"Is this a valid English dictionary word? Reply Yes or No only. Then, if Yes, give a short definition in one sentence. Word: %s",
+word);
+
+char json_data[4096];
+snprintf(json_data, sizeof(json_data),
+"{ \"model\": \"gpt-4o-mini\", \"messages\": [{\"role\": \"user\", \"content\": \"%s\"}] }",
+prompt);
+
+struct curl_slist *headers = NULL;
+headers = curl_slist_append(headers, "Content-Type: application/json");
+char auth[512];
+snprintf(auth, sizeof(auth), "Authorization: Bearer %s", OPENAI_API_KEY);
+headers = curl_slist_append(headers, auth);
+
+curl_easy_setopt(curl, CURLOPT_URL, "https://api.openai.com/v1/chat/completions");
+curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+curl_easy_setopt(curl, CURLOPT_POSTFIELDS, json_data);
+curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writefunc);
+curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
+
+CURLcode res = curl_easy_perform(curl);
+
+if (res == CURLE_OK && response.len > 0) {
+// Parse minimal reply from JSON (safe guard)
+cJSON *root = cJSON_Parse(response.ptr);
+if (root) {
+cJSON *choices = cJSON_GetObjectItem(root, "choices");
+if (choices && cJSON_GetArraySize(choices) > 0) {
+cJSON *first = cJSON_GetArrayItem(choices, 0);
+cJSON *message = cJSON_GetObjectItem(first, "message");
+if (message) {
+cJSON *content = cJSON_GetObjectItem(message, "content");
+if (content && content->valuestring) {
+printf("\n🤖 ChatGPT Reply:\n%s\n", content->valuestring);
+printf("\n🔑 Key used: %d\n", key);
+}
+}
+}
+cJSON_Delete(root);
+}
+} else {
+fprintf(stderr, "Warning: failed to contact OpenAI (%s)\n",
+curl_easy_strerror(res));
+printf("\n🔑 Key used: %d\n", key);
+}
+
+free(response.ptr);
+curl_slist_free_all(headers);
+curl_easy_cleanup(curl);
+}
+
+int main(int argc, char **argv) {
+char text[MAX];
+char out[MAX];
+const char *dict_path = DICT_DEFAULT;
+if (argc >= 2) dict_path = argv[1];
+
+printf("Loading dictionary from: %s\n(This may take a moment for a very large file)\n", dict_path);
+size_t dict_count = 0;
+char **dict = load_dictionary(dict_path, &dict_count);
+if (!dict) {
+fprintf(stderr, "Failed to open or load dictionary at '%s'.\n", dict_path);
+fprintf(stderr, "On Debian/Ubuntu you can install wordlists: sudo apt install wordlists\n");
+return 1;
+}
+printf("Dictionary loaded: %zu words\n", dict_count);
+
+printf("\nEnter encrypted text: ");
+if (!fgets(text, sizeof(text), stdin)) {
+fprintf(stderr, "No input read.\n");
+// free dict
+for (size_t i = 0; i < dict_count; ++i) free(dict[i]);
+free(dict);
+return 1;
+}
+text[strcspn(text, "\r\n")] = '\0';
+
+// normalize input to the same case we stored dictionary in (lower)
+char lowered[MAX];
+to_lower_copy(text, lowered);
+
+int found = 0;
+for (int key = 1; key <= 25 && !found; ++key) {
+decrypt_caesar(lowered, key, out);
+
+// strip leading/trailing spaces (optional)
+// make a lower-case copy (dictionary is lower-case)
+char candidate[MAX];
+to_lower_copy(out, candidate);
+
+// check dictionary
+if (dict_contains(dict, dict_count, candidate)) {
+printf("\n✅ Found match!\nDecoded word: %s\nKey: %d\n", candidate, key);
+// Optional: call OpenAI ONCE for short definition/confirmation if API key present
+chat_with_openai_once(candidate, key);
+found = 1;
+break;
+} else {
+// If you want to see attempts, uncomment next line:
+// printf("Tried key %d -> %s (not found)\n", key, candidate);
+}
+}
+
+if (!found) {
+printf("\n❌ Unable to find a valid English dictionary word (keys 1..25).\n");
+}
+
+// cleanup
+for (size_t i = 0; i < dict_count; ++i) free(dict[i]);
+free(dict);
+
+return 0;
+}
+Code Compilation and Execution
+Both programs were compiled using GCC on Linux:
+gcc aiprogram.c -o aiprogram
+gcc final_project.c -lcurl -lcjson -o final_project
+To run:
+/aiprogram
+./final_project
+If ChatGPT API verification is required:
+export OPENAI_API_KEY="your_api_key_here"
